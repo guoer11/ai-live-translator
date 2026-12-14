@@ -51,13 +51,15 @@ function loadDraft(next){
  status(next?.loading?'正在擷取目前網頁…':next?.error|| (doc?'已擷取 '+doc.blocks.filter(x=>x.text).length+' 個文字段落；按開始翻譯，譯文直接顯示於原網頁。':'請在要翻譯的文章頁點工具列的「在原網頁翻譯文章」。'));
  render();estimate();
 }
-loadDraft((await chrome.storage.session.get(draftKey))[draftKey]);
+let draftChangedDuringLoad=false;
 chrome.storage.onChanged.addListener((changes,area)=>{
  if(area!=='session'||!changes[draftKey])return;
+ draftChangedDuringLoad=true;
  const next=changes[draftKey].newValue||{};
  if(running){pendingDraft=next;stop=true;status('已收到新的文章，停止舊文章後切換。');}
  else loadDraft(next);
 });
+const initialDraft=(await chrome.storage.session.get(draftKey))[draftKey];if(!draftChangedDuringLoad)loadDraft(initialDraft);
 $('view').onchange=async()=>{render();if(!doc)return;try{await publishPage();}catch(e){status(e.message);}};
 $('preview').ontoggle=render;
 $('restore').onclick=async()=>{if(!doc)return;try{$('view').value='original';await publishPage('original');render();}catch(e){status(e.message);}};
