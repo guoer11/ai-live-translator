@@ -94,20 +94,21 @@ chrome.storage.onChanged.addListener((changes, area) => {
     send({ type: 'GET_STATUS' }).then(r => render(r.state)).catch(() => {});
 });
 
-import { captureArticle } from './article-capture.js';
-async function openArticle(selectionOnly) {
-  const status = $('article-status');
-  try {
-    const [tab] = await chrome.tabs.query({active:true,currentWindow:true});
-    if (!tab?.id || !/^https?:/.test(tab.url || '')) throw new Error('請先開啟要翻譯的文章網頁。');
-    const [{result}] = await chrome.scripting.executeScript({target:{tabId:tab.id},func:captureArticle,args:[selectionOnly]});
-    if (!result?.blocks?.some(b=>b.text)) throw new Error('找不到可閱讀的文字，請先選取文章內容。');
-    if (result.truncated) throw new Error('文章超出測試版上限，請分段選取翻譯。');
-    await chrome.storage.session.set({articleDraft:{...result,tabId:tab.id,createdAt:Date.now()}});
-    await chrome.tabs.create({url:chrome.runtime.getURL('article.html')});
-  } catch(e) {status.textContent=e.message;}
+
+let articleTab=null;
+const articleButtons=['article-all','article-selection','article-restore'];
+for(const id of articleButtons)$(id).disabled=true;
+chrome.tabs.query({active:true,currentWindow:true}).then(([tab])=>{articleTab=tab||null;for(const id of articleButtons)$(id).disabled=!tab?.id;}).catch(e=>{$('article-status').textContent=e.message;});
+function openArticle(selectionOnly){
+ const status=$('article-status');
+ if(!articleTab?.id||!/^https?:\/\//i.test(articleTab.url||'')){status.textContent='請先開啟要翻譯的文章網頁。';return;}
+ // Call both APIs within the actual click handler; popup may close when side panel opens.
+ const capture=chrome.runtime.sendMessage({type:'ARTICLE_CAPTURE',tabId:articleTab.id,selectionOnly});
+ const opened=chrome.sidePanel.open({windowId:articleTab.windowId});
+ Promise.all([capture,opened]).then(([r])=>{if(!r?.ok)throw Error(r?.error||'文章擷取失敗');status.textContent='已擷取 '+r.count+' 段文字，請在側邊欄開始翻譯。';}).catch(e=>{status.textContent=e.message;});
 }
 $('article-all').addEventListener('click',()=>openArticle(false));
 $('article-selection').addEventListener('click',()=>openArticle(true));
-
+$('article-restore').addEventListener('click',async()=>{try{await send({type:'ARTICLE_RESTORE_ACTIVE',tabId:articleTab.id});$('article-status').textContent='已還原原文。';}catch(e){$('article-status').textContent=e.message;}});
 $('auth-check').addEventListener('click',async()=>{try{setStatus((await send({type:'AUTH_DIAGNOSTIC'})).message);}catch(e){setStatus(e.message,true);}});
+chrome.storage.onChanged.addListener((changes,area)=>{if(area==='local'&&changes.translator_extension_auth_v1)send({type:'GET_STATUS'}).then(r=>render(r.state)).catch(()=>{});});

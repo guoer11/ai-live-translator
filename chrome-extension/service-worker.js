@@ -1,3 +1,5 @@
+import { extensionPage, articleDraftKey } from './article-message-policy.js';
+import { captureArticle, applyArticlePage } from './article-capture.js';
 import { config } from './config.js';
 import { parseCaptions } from './captions.js';
 import { chooseSource } from './youtube.js';
@@ -247,8 +249,37 @@ async function publicState(message, error = false) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) return false;
   if (message?.target === 'offscreen') return false;
+  const ui=extensionPage(sender,chrome.runtime.id);
+  if (message?.type==='ARTICLE_CAPTURE' || message?.type==='ARTICLE_RESTORE_ACTIVE') {
+    if(ui!=='popup')return false;
+    (async()=>{
+      let key, requestId=crypto.randomUUID();
+      try{
+        const tab=await chrome.tabs.get(message.tabId);
+        if(!tab.active||!/^https?:\/\//i.test(tab.url||''))throw Error('請先開啟要翻譯的文章網頁。');
+        key=articleDraftKey(tab.windowId);
+        if(message.type==='ARTICLE_RESTORE_ACTIVE'){
+          const [r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:applyArticlePage,args:[null,[], 'original']});
+          if(!r?.result?.ok)throw Error('目前網頁沒有可還原的翻譯。');
+          return sendResponse({ok:true});
+        }
+        await chrome.storage.session.set({[key]:{requestId,loading:true,tabId:tab.id,windowId:tab.windowId}});
+        const [r]=await chrome.scripting.executeScript({target:{tabId:tab.id},func:captureArticle,args:[!!message.selectionOnly,requestId]});
+        const result=r?.result;
+        if(result?.truncated)throw Error('文章超出測試版上限，請分段選取翻譯。');
+        if(!result?.blocks?.some(b=>b.text))throw Error('找不到可閱讀的文字，請先選取文章內容。');
+        if((await chrome.storage.session.get(key))[key]?.requestId!==requestId)throw Error('擷取已由新請求取代。');
+        await chrome.storage.session.set({[key]:{...result,requestId,tabId:tab.id,windowId:tab.windowId,documentId:r.documentId,createdAt:Date.now()}});
+        sendResponse({ok:true,count:result.blocks.filter(b=>b.text).length});
+      }catch(e){
+        if(key&&(await chrome.storage.session.get(key))[key]?.requestId===requestId)await chrome.storage.session.set({[key]:{requestId,error:e.message}});
+        sendResponse({ok:false,error:e.message});
+      }
+    })();
+    return true;
+  }
   if (['ARTICLE_TRANSLATE','ARTICLE_CATALOG'].includes(message?.type)) {
-    if (sender.url !== chrome.runtime.getURL('article.html')) return false;
+    if (ui!=='article') return false;
     (async()=>{
       try {
         const auth=await ensureAuth();
@@ -262,7 +293,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     })();
     return true;
   }
-  if (sender.tab) {
+  if (sender.tab && !ui) {
     if (!['CAPTION_TICK', 'CAPTION_TEXT', 'CAPTION_VIDEO_CHANGED', 'CAPTION_UNAVAILABLE'].includes(message?.type)) return false;
     (async () => {
       const state = await getState();
@@ -306,6 +337,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     return false;
   }
 
+  if (!ui) return false;
   (async () => {
     try {
       if (message?.type === 'AUTH_DIAGNOSTIC') return sendResponse({ok:true,message:await authDiagnostic()});
@@ -318,11 +350,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
         await logout();
         return sendResponse({ ok: true, state: await publicState('已登出。') });
       }
-      if (message?.type === 'START_TRANSLATION') {
+      if (message?.type === 'START_TRANSLATION' && ui==='popup') {
         const state = await startTranslation(message.language, message.size, null, false, message.captionDisplay);
         return sendResponse({ ok: true, state: { ...state, email: (await getAuth())?.email || null } });
       }
-      if (message?.type === 'STOP_TRANSLATION') {
+      if (message?.type === 'STOP_TRANSLATION' && ui==='popup') {
         const state = await stopTranslation();
         return sendResponse({ ok: true, state: { ...state, email: (await getAuth())?.email || null } });
       }
