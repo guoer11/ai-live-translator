@@ -1,0 +1,22 @@
+name: PTCG preview test
+on:
+  push:
+    branches: [ptcg-web-translation-v0.3.0]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci --ignore-scripts
+      - run: npm test
+      - run: npm run build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ai-live-translator-chrome-preview
+          path: chrome-extension/
+          if-no-files-found: error

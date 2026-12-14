@@ -93,3 +93,19 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'session' && changes.translator_extension_state_v1)
     send({ type: 'GET_STATUS' }).then(r => render(r.state)).catch(() => {});
 });
+
+import { captureArticle } from './article-capture.js';
+async function openArticle(selectionOnly) {
+  const status = $('article-status');
+  try {
+    const [tab] = await chrome.tabs.query({active:true,currentWindow:true});
+    if (!tab?.id || !/^https?:/.test(tab.url || '')) throw new Error('請先開啟要翻譯的文章網頁。');
+    const [{result}] = await chrome.scripting.executeScript({target:{tabId:tab.id},func:captureArticle,args:[selectionOnly]});
+    if (!result?.blocks?.some(b=>b.text)) throw new Error('找不到可閱讀的文字，請先選取文章內容。');
+    if (result.truncated) throw new Error('文章超出測試版上限，請分段選取翻譯。');
+    await chrome.storage.session.set({articleDraft:{...result,tabId:tab.id,createdAt:Date.now()}});
+    await chrome.tabs.create({url:chrome.runtime.getURL('article.html')});
+  } catch(e) {status.textContent=e.message;}
+}
+$('article-all').addEventListener('click',()=>openArticle(false));
+$('article-selection').addEventListener('click',()=>openArticle(true));

@@ -235,6 +235,21 @@ async function publicState(message, error = false) {
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (sender.id !== chrome.runtime.id) return false;
   if (message?.target === 'offscreen') return false;
+  if (['ARTICLE_TRANSLATE','ARTICLE_CATALOG'].includes(message?.type)) {
+    if (sender.url !== chrome.runtime.getURL('article.html')) return false;
+    (async()=>{
+      try {
+        const auth=await ensureAuth();
+        const catalog=message.type==='ARTICLE_CATALOG';
+        const endpoint=catalog ? 'https://gizxguchmaatxaopfnxo.supabase.co/functions/v1/ptcg-translation-catalog' : config.supabaseUrl+'/functions/v1/article-translate';
+        const response=await fetch(endpoint,{method:catalog?'GET':'POST',headers:{Authorization:'Bearer '+auth.accessToken,'Content-Type':'application/json'},...(catalog?{}:{body:JSON.stringify(message.payload)}),signal:AbortSignal.timeout(100000)});
+        const data=await response.json().catch(()=>({}));
+        if(!response.ok) throw new Error(data.error||'服務尚未就緒（'+response.status+'）');
+        sendResponse({ok:true,data});
+      } catch(e){sendResponse({ok:false,error:e.message});}
+    })();
+    return true;
+  }
   if (sender.tab) {
     if (!['CAPTION_TICK', 'CAPTION_TEXT', 'CAPTION_VIDEO_CHANGED', 'CAPTION_UNAVAILABLE'].includes(message?.type)) return false;
     (async () => {
