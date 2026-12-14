@@ -51,3 +51,6 @@ test('resume cache matches exact source rather than shifted paragraph numbers',(
 
 import {mergeMissingPieces} from '../chrome-extension/article-inline-results.js';
 test('free supplement does not replace paid translations',()=>{const results={'0:0':'專業譯文'},warnings={};mergeMissingPieces(results,warnings,{results:{'0:0':'低品質','1:0':'補翻'},warnings:{'0:0':true,'1:0':true}});assert.deepEqual(results,{'0:0':'專業譯文','1:0':'補翻'});assert.deepEqual(warnings,{'1:0':true});});
+
+import {repairKnownJapanese,hasJapaneseKana} from '../chrome-extension/ptcg-glossary.js';
+test('known leftover card attacks are repaired deterministically from the matching source',()=>{const terms={'クルーエルアロー':'殘酷箭','ジェットヘッド':'噴射頭擊','プリズムエッジ':'稜鏡刀鋒','まんようしぐれ':'萬葉陣雨'};const text='クルーエルアロー、ジェットヘッド、プリズムエッジ、まんようしぐれ';assert.equal(repairKnownJapanese(text,'使用クルーエルアロー及ジェットヘッド，接著プリズムエッジ、まんようしぐれ',terms),'使用殘酷箭及噴射頭擊，接著稜鏡刀鋒、萬葉陣雨');assert.equal(repairKnownJapanese('別の文','ジェットヘッド',terms),'ジェットヘッド');assert.equal(hasJapaneseKana('還有まんようしぐれ'),true);assert.equal(hasJapaneseKana('萬葉陣雨'),false);});

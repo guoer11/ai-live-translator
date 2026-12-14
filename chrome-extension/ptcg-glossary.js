@@ -200,3 +200,12 @@ export function termRows(catalog,base,custom,query='',source='all'){
  const all=Object.assign(Object.create(null),catalog,base,custom);
  return Object.entries(all).map(([jp,tw])=>({jp,tw,source:Object.hasOwn(custom,jp)?'custom':Object.hasOwn(base,jp)?'base':'catalog'})).filter(r=>(source==='all'||r.source===source)&&[r.jp,r.tw].join(' ').toLowerCase().includes(query.toLowerCase())).sort((a,b)=>a.jp.localeCompare(b.jp,'ja'));
 }
+
+// Repair only known Japanese terms actually present in the matching source piece.
+export function repairKnownJapanese(source,translation,terms){
+ const pairs=matchedTerms(source,terms).filter(([jp,tw])=>jp!==tw&&/[\u3041-\u3096\u30a1-\u30fa]/u.test(jp));
+ let out='',i=0;
+ while(i<translation.length){const hit=pairs.find(([jp])=>translation.startsWith(jp,i));if(hit){out+=hit[1];i+=hit[0].length;}else out+=translation[i++];}
+ return out;
+}
+export function hasJapaneseKana(text){return /[\u3041-\u3096\u30a1-\u30fa]/u.test(text);}

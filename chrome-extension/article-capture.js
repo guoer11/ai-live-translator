@@ -2,7 +2,7 @@
 // Keep node references only in the isolated world, never expose auth or article data to page JS.
 export function captureArticle(selectionOnly=false,captureId='') {
   const old=globalThis.__ptcgArticleV032;
-  if(old){for(const e of old.entries){e.translation?.remove();if(e.hidden){if(e.oldDisplay)e.node.style.setProperty('display',e.oldDisplay,e.oldPriority);else e.node.style.removeProperty('display');}}delete globalThis.__ptcgArticleV032;}
+  if(old){for(const e of old.entries){e.translation?.remove();if(e.sourceWrapper?.isConnected)e.sourceWrapper.replaceWith(...e.sourceWrapper.childNodes);if(e.hidden){if(e.oldDisplay)e.node.style.setProperty('display',e.oldDisplay,e.oldPriority);else e.node.style.removeProperty('display');}}delete globalThis.__ptcgArticleV032;}
   const title=document.title,url=location.href,blocks=[],entries=[];
   const state={captureId,url,entries,selectionOnly};let total=0,truncated=false,rootCount=0;
   const visible=el=>!el.closest('nav,footer,aside,script,style,form,[hidden],[aria-hidden="true"]')&&el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden';
@@ -52,6 +52,7 @@ export function applyArticlePage(captureId,updates,view='zh'){
  if(!state||state.url!==location.href||(captureId!==null&&state.captureId!==captureId))return {ok:false,error:'原網頁已重新整理或切換，請從工具列重新擷取文章。'};
  if(!['zh','both','original'].includes(view))return {ok:false,error:'不支援的顯示方式。'};
  function restore(e){
+  if(e.sourceWrapper)e.sourceWrapper.style.setProperty('display','contents');
   if(e.hidden){if(e.oldDisplay)e.node.style.setProperty('display',e.oldDisplay,e.oldPriority);else e.node.style.removeProperty('display');e.hidden=false;}
  }
  if(view==='original'){
@@ -65,15 +66,15 @@ export function applyArticlePage(captureId,updates,view='zh'){
   // Untranslated paragraphs are always visible; clear superseded results.
   if(!item||typeof item.text!=='string'||!item.text.trim()){restore(e);if(e.translation)e.translation.hidden=true;continue;}
   if(!e.translation||!e.translation.isConnected){
-   const nested=/^(LI|TD|TH|PRE)$/.test(e.node.tagName);
-   const tag=nested?'span':/^(H[1-6]|P|BLOCKQUOTE)$/.test(e.node.tagName)?e.node.tagName:'div';
+   const nested=/^(LI|TD|TH)$/.test(e.node.tagName);
+   const tag=nested?'span':/^(H[1-6]|P|BLOCKQUOTE|PRE)$/.test(e.node.tagName)?e.node.tagName:'div';
    const el=document.createElement(tag);
    el.setAttribute('lang','zh-Hant');
    el.setAttribute('data-ptcg-translation','v032');
    if(!nested&&typeof e.node.className==='string')el.className=e.node.className;
    el.style.setProperty('white-space','pre-wrap');
    el.style.setProperty('overflow-wrap','anywhere');
-   if(nested){el.style.setProperty('display','block');e.node.append(el);}else{e.node.insertAdjacentElement('afterend',el);}
+   if(nested){el.style.setProperty('display','block');if(!e.keepOriginal&&e.node.childNodes?.length&&!e.sourceWrapper){const wrapper=document.createElement('span');wrapper.setAttribute('data-ptcg-original','v035');wrapper.style.setProperty('display','contents');wrapper.append(...Array.from(e.node.childNodes));e.node.append(wrapper);e.sourceWrapper=wrapper;}e.node.append(el);}else{e.node.insertAdjacentElement('afterend',el);}
    e.translation=el;e.nested=nested;
   }
   e.translation.textContent=item.text;
@@ -83,7 +84,7 @@ export function applyArticlePage(captureId,updates,view='zh'){
   // original blocks readable alongside their translated text.
   if(view==='zh'&&!e.keepOriginal&&!e.nested){
     if(!e.hidden){e.oldDisplay=e.node.style.getPropertyValue('display');e.oldPriority=e.node.style.getPropertyPriority('display');e.node.style.setProperty('display','none','important');e.hidden=true;}
-  }else{restore(e);if(view==='zh')retained++;}
+  }else{restore(e);if(view==='zh'&&e.sourceWrapper&&!e.keepOriginal)e.sourceWrapper.style.setProperty('display','none','important');else if(view==='zh')retained++;}
   applied++;
  }
  return {ok:missing<state.entries.length,applied,missing,retained,error:missing===state.entries.length?'原文章內容已更新，請重新擷取。':undefined};

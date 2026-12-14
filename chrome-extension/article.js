@@ -1,4 +1,4 @@
-import {BASE_TERMS,DEFAULT_PROMPT,normalizeTerms,matchedTerms,translateLocal,termRows,makeBatches} from './ptcg-glossary.js';
+import {BASE_TERMS,DEFAULT_PROMPT,normalizeTerms,matchedTerms,translateLocal,termRows,makeBatches,repairKnownJapanese,hasJapaneseKana} from './ptcg-glossary.js';
 import {captureArticle,applyArticlePage} from './article-capture.js';
 import {articleDraftKey} from './article-message-policy.js';
 import {inlineResults,articleProgress,reuseExactPieces,mergeMissingPieces} from './article-inline-results.js';
@@ -11,7 +11,7 @@ const draftKey=articleDraftKey(currentWindow.id);
 let custom=prefs.ptcgCustom||{},catalog=prefs.ptcgCatalog||{},doc=null,results={},warnings={},stop=false,running=false,pendingDraft=null;
 let lastPage=null,rescanning=false;
 const digest=async value=>Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(value))))).map(x=>x.toString(16).padStart(2,'0')).join('');
-function updateProgress(){const p=articleProgress(doc?.blocks||[],results);$('paragraph-progress').textContent='已翻譯 '+p.complete+' / '+p.total+' 段（剩餘 '+p.remaining+' 段）';return p;}
+function updateProgress(){const p=articleProgress(doc?.blocks||[],results);$('paragraph-progress').textContent='已翻譯 '+p.complete+' / '+p.total+' 段（剩餘 '+p.remaining+' 段）';const residual=inlineResults(doc?.blocks||[],results).filter(x=>hasJapaneseKana(x.text)).length;$('residual-info').textContent=residual?'另有 '+residual+' 段譯文包含日文假名（可能是專名或漏譯，請核對）。':'';return p;}
 $('prompt').value=prefs.ptcgPrompt||DEFAULT_PROMPT;$('custom').value=JSON.stringify(custom,null,2);
 const terms=()=>Object.assign(Object.create(null),catalog,BASE_TERMS,custom);
 let page=0;
@@ -86,7 +86,38 @@ $('save').onclick=async()=>{try{custom=normalizeTerms(JSON.parse($('custom').val
 function download(blob,name){const a=document.createElement('a');const url=URL.createObjectURL(blob);a.href=url;a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}
 $('backup').onclick=()=>download(new Blob([JSON.stringify({custom,prompt:$('prompt').value},null,2)],{type:'application/json'}),'ptcg-glossary.json');
 $('import').onchange=async()=>{try{const data=JSON.parse(await $('import').files[0].text());custom=normalizeTerms(data.custom||data);if(typeof data.prompt==='string')$('prompt').value=data.prompt;$('custom').value=JSON.stringify(custom,null,2);await chrome.storage.local.set({ptcgCustom:custom,ptcgPrompt:$('prompt').value});updateTerms();status('已匯入');}catch(e){status(e.message);}};
-$('sync').onclick=async()=>{try{$('sync').disabled=true;status('同步中…');const data=await send('ARTICLE_CATALOG');catalog=normalizeTerms(Object.fromEntries(data.terms));prefs.ptcgCatalogDate=new Date().toLocaleString('zh-TW');await chrome.storage.local.set({ptcgCatalog:catalog,ptcgCatalogDate:prefs.ptcgCatalogDate});updateTerms();status('已同步 '+Object.keys(catalog).length+' 筆卡名。');}catch(e){status(e.message);}finally{$('sync').disabled=false;}};
+$('sync').onclick=async()=>{
+ if(running||rescanning)return;
+ try{
+ $('sync').disabled=true;status('同步卡名、招式及特性…');
+ const current=doc,engine=$('engine').value,lang=$('lang').value,effort=$('effort').value,ptcg=$('ptcg').checked,prompt=$('prompt').value;
+ const oldDict=ptcg?terms():{},oldScope=current?await digest([current.url,engine,lang,effort,ptcg,prompt,oldDict]):null;
+ const data=await send('ARTICLE_CATALOG');
+ catalog=normalizeTerms(Object.fromEntries(data.terms));prefs.ptcgCatalogDate=new Date().toLocaleString('zh-TW');
+ await chrome.storage.local.set({ptcgCatalog:catalog,ptcgCatalogDate:prefs.ptcgCatalogDate});updateTerms();estimate();
+ let fixed=0,reused=0;
+ // Upgrade same-document, same-model, exact-source cached pieces without another paid call.
+ // Do not claim that a previously wrong Chinese rendering has been retranslated.
+ if(current&&doc===current&&ptcg&&!running&&!rescanning&&engine===$('engine').value&&lang===$('lang').value&&effort===$('effort').value&&prompt===$('prompt').value){
+ const stored=await chrome.storage.local.get(['ptcgArticlePieceCache','ptcgArticleCache']);
+ const newDict=terms(),newScope=await digest([current.url,engine,lang,effort,ptcg,prompt,newDict]);
+ const oldCache=stored.ptcgArticlePieceCache;
+ const oldFullKey=await digest(['v031',current.blocks.map(b=>b.text||b.src),engine,lang,effort,ptcg,prompt,oldDict]);
+ const full=stored.ptcgArticleCache?.key===oldFullKey?stored.ptcgArticleCache:null;
+ const items=await Promise.all(makeBatches(current.blocks).flat().map(async x=>({...x,key:await digest(x.text)})));
+ const pieces={};const next={},nextWarnings={};
+ for(const x of items){
+ const v=oldCache?.scopeKey===oldScope?oldCache.pieces?.[x.key]:null;
+ const previous=v?.source===x.text?v.translation:full?.results?.[x.id];
+ if(typeof previous!=='string'||!previous.trim())continue;
+ const translation=repairKnownJapanese(x.text,previous,newDict);if(translation!==previous)fixed++;
+ const warning=!!(v?.warning||full?.warnings?.[x.id]);pieces[x.key]={source:x.text,translation,warning};next[x.id]=translation;if(warning)nextWarnings[x.id]=true;reused++;
+ }
+ if(reused){await chrome.storage.local.set({ptcgArticlePieceCache:{scopeKey:newScope,pieces}});results=next;warnings=nextWarnings;render();try{await publishPage();}catch{}}
+ }
+ status('已同步 '+Object.keys(catalog).length+' 筆卡名／招式／特性'+(data.counts?'（卡名 '+data.counts.names+'、招式 '+data.counts.attacks+'、特性 '+data.counts.abilities+'）':'')+'。'+(reused?'已沿用 '+reused+' 個舊譯文片段，免費修正 '+fixed+' 個片段的已知日文詞彙；如需重新翻譯語意，請清除快取後使用所選引擎。':''));
+ }catch(e){status(e.message);}finally{$('sync').disabled=false;}
+};
 $('stop').onclick=()=>{stop=true;status('正在完成目前批次，後續批次將停止。');};
 $('clear').onclick=async()=>{if(running)return;await chrome.storage.local.remove(['ptcgArticleCache','ptcgArticlePieceCache','ptcgArticleMixedCache']);results={};warnings={};render();try{if(doc)await publishPage('original');}catch{}status('已清除本機快取');};
 $('export').onclick=()=>{if(!doc)return;download(makeDocx(doc,results),doc.title.replace(/[\\/:*?"<>|]/g,'_').slice(0,90)+'.docx');};
@@ -106,8 +137,9 @@ async function runTranslation(freeSupplement=false){
  const itemById=new Map(items.map(x=>[x.id,x]));
  const cached=reuseExactPieces(items,pieces);results=cached.results;warnings=cached.warnings;
  if(old.key===cacheKey){Object.assign(results,old.results||{});Object.assign(warnings,old.warnings||{});}
+ for(const item of items){if(typeof results[item.id]==='string')results[item.id]=repairKnownJapanese(item.text,results[item.id],dictionary);}
  const mixedPieces=stored.ptcgArticleMixedCache?.scopeKey===scopeKey?stored.ptcgArticleMixedCache.pieces||{}:{};
- if(freeSupplement){const mixed=reuseExactPieces(items,mixedPieces);mergeMissingPieces(results,warnings,mixed);}
+ if(freeSupplement){const mixed=reuseExactPieces(items,mixedPieces);mergeMissingPieces(results,warnings,mixed);for(const item of items){if(typeof results[item.id]==='string')results[item.id]=repairKnownJapanese(item.text,results[item.id],dictionary);}}
  async function saveProgress(){
   const targetPieces=freeSupplement?mixedPieces:pieces;
   for(const [id,translation] of Object.entries(results)){const x=itemById.get(id);if(x&&typeof translation==='string'&&translation.trim())targetPieces[x.key]={source:x.text,translation,warning:!!warnings[id]};}
@@ -126,11 +158,11 @@ async function runTranslation(freeSupplement=false){
  if(stop)break;await publishPage();const pending=batch.filter(x=>typeof results[x.id]!=='string'||!results[x.id].trim());if(!pending.length){completed++;continue;}
  status('翻譯批次 '+(completed+1)+' / '+batches.length);
  if(localMode){
- for(const item of pending){if(stop)break;const translated=await translateLocal(item.text,dictionary,t=>translator.translate(t));if(!translated.text?.trim())throw Error('本機引擎回傳空白譯文，已保留進度，請接續翻譯。');results[item.id]=translated.text;if(translated.fallback)warnings[item.id]=true;await saveProgress();updateProgress();}
+ for(const item of pending){if(stop)break;const translated=await translateLocal(item.text,dictionary,t=>translator.translate(t));if(!translated.text?.trim())throw Error('本機引擎回傳空白譯文，已保留進度，請接續翻譯。');results[item.id]=repairKnownJapanese(item.text,translated.text,dictionary);if(translated.fallback)warnings[item.id]=true;await saveProgress();updateProgress();}
  }else{
  const relevant=matchedTerms(pending.map(x=>x.text).join('\n'),dictionary);
  const data=await send('ARTICLE_TRANSLATE',{model:engine,language:lang,effort,ptcg,prompt:ptcg?prompt:'忠實完整翻譯為台灣繁體中文，不摘要或加入內容。',terms:relevant,blocks:pending});
- for(const item of data.blocks)results[item.id]=item.translation;
+ for(const item of data.blocks){const original=pending.find(x=>x.id===item.id);results[item.id]=original?repairKnownJapanese(original.text,item.translation,dictionary):item.translation;}
  cost+=Number(data.costUsd)||0;
  $('cost').textContent='本次成功回應估計費用 US$'+cost.toFixed(4)+'（不含失敗請求）';
  }
