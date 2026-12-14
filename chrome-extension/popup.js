@@ -109,3 +109,5 @@ async function openArticle(selectionOnly) {
 }
 $('article-all').addEventListener('click',()=>openArticle(false));
 $('article-selection').addEventListener('click',()=>openArticle(true));
+
+$('auth-check').addEventListener('click',async()=>{try{setStatus((await send({type:'AUTH_DIAGNOSTIC'})).message);}catch(e){setStatus(e.message,true);}});

@@ -179,8 +179,24 @@ export function normalizeTerms(obj) {
 export function matchedTerms(text,terms){return Object.entries(terms).filter(([k])=>text.includes(k)).sort((a,b)=>b[0].length-a[0].length);}
 export function protectTerms(text,terms){
  const pairs=matchedTerms(text,terms);const map=new Map();let masked='',i=0;
- while(i<text.length){const hit=pairs.find(([k])=>text.startsWith(k,i));if(!hit){masked+=text[i++];continue;}let marker;do{marker='ZXQ'+map.size+'QXZ';if(text.includes(marker))marker='X'+marker;}while(map.has(marker));map.set(marker,hit[1]);masked+=marker;i+=hit[0].length;}
+ while(i<text.length){const hit=pairs.find(([k])=>text.startsWith(k,i));if(!hit){masked+=text[i++];continue;}let marker='ZXQ'+map.size+'QXZ';while(text.includes(marker)||map.has(marker))marker='X'+marker;map.set(marker,hit[1]);masked+=marker;i+=hit[0].length;}
  return {masked,map};
 }
 export function restoreTerms(text,map){let out=text;for(const [marker,value] of map){const re=new RegExp(marker,'gi');if((out.match(re)||[]).length!==1)throw Error('本機翻譯未完整保留指定詞彙，請改用專業翻譯。');out=out.replace(re,()=>value);}return out;}
 export function makeBatches(blocks,maxChars=3500){const result=[];let batch=[],size=0;for(const [id,b] of blocks.entries()){if(!b.text)continue;const parts=[];let s=b.text;while(s.length>maxChars){let n=Math.max(s.lastIndexOf('。',maxChars),s.lastIndexOf('\n',maxChars));if(n<maxChars/2)n=maxChars-1;parts.push(s.slice(0,n+1));s=s.slice(n+1);}parts.push(s);for(const [part,text] of parts.entries()){if(size+text.length>maxChars||batch.length>=20){if(batch.length)result.push(batch);batch=[];size=0;}batch.push({id:id+':'+part,text});size+=text.length;}}if(batch.length)result.push(batch);return result;}
+
+export async function translateLocal(text,terms,translate){
+ const {masked,map}=protectTerms(text,terms);
+ if(!map.size)return {text:await translate(text),fallback:false};
+ const raw=await translate(masked);
+ try{return {text:restoreTerms(raw,map),fallback:false};}catch{}
+ // Translate unprotected spans independently; never send a glossary marker to the engine.
+ const pairs=matchedTerms(text,terms);let out='',plain='',i=0;
+ const flush=async()=>{if(!plain)return;out+=plain.trim()?await translate(plain):plain;plain='';};
+ while(i<text.length){const hit=pairs.find(([key])=>text.startsWith(key,i));if(!hit){plain+=text[i++];continue;}await flush();out+=hit[1];i+=hit[0].length;}
+ await flush();return {text:out,fallback:true};
+}
+export function termRows(catalog,base,custom,query='',source='all'){
+ const all=Object.assign(Object.create(null),catalog,base,custom);
+ return Object.entries(all).map(([jp,tw])=>({jp,tw,source:Object.hasOwn(custom,jp)?'custom':Object.hasOwn(base,jp)?'base':'catalog'})).filter(r=>(source==='all'||r.source===source)&&[r.jp,r.tw].join(' ').toLowerCase().includes(query.toLowerCase())).sort((a,b)=>a.jp.localeCompare(b.jp,'ja'));
+}

@@ -12,7 +12,7 @@ declare d text := 'day:'||to_char(now() at time zone 'UTC','YYYY-MM-DD');
  m text := 'month:'||to_char(now() at time zone 'UTC','YYYY-MM');
  daily bigint; monthly bigint;
 begin
- if amount_micros not in (20000,70000) then return false; end if;
+ if amount_micros is null or amount_micros < 1 or amount_micros > 350000 then return false; end if;
  -- One transaction lock for the shared family budget across all concurrent calls.
  perform pg_catalog.pg_advisory_xact_lock(60312026);
  select reserved_micros into daily from public.translator_article_budget where period=d;

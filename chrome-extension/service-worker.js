@@ -78,12 +78,24 @@ async function ensureAuth() {
   return auth;
 }
 
+async function authDiagnostic() {
+  const redirectTo=chrome.identity.getRedirectURL('supabase-auth');
+  const url=new URL(config.supabaseUrl+'/auth/v1/authorize');
+  url.searchParams.set('provider','google');url.searchParams.set('redirect_to',redirectTo);
+  try {
+    const r=await fetch(url,{redirect:'manual',cache:'no-store',signal:AbortSignal.timeout(10000)});
+    if(r.type==='opaqueredirect'||(r.status>=300&&r.status<400))return 'Supabase OAuth 已回應重新導向。可再試 Google 登入；尚未驗證帳號。';
+    if(r.status===526||r.status===525)return 'Supabase HTTPS 憑證／來源 SSL 異常（HTTP '+r.status+'），需由服務端修復。免費本機翻譯不受影響。';
+    if(r.status>=500)return 'Supabase 登入服務異常（HTTP '+r.status+'），免費本機翻譯仍可使用。';
+    return 'Supabase 授權端點回應 HTTP '+r.status+'，請檢查 Google provider 及 Redirect URLs。';
+  } catch {return '無法連線 Supabase 授權端點：請檢查網路、DNS、HTTPS 或服務狀態。免費本機翻譯仍可使用。';}
+}
 async function login() {
   const redirectTo = chrome.identity.getRedirectURL('supabase-auth');
   const url = new URL(`${config.supabaseUrl}/auth/v1/authorize`);
   url.searchParams.set('provider', 'google');
   url.searchParams.set('redirect_to', redirectTo);
-  const finalUrl = await chrome.identity.launchWebAuthFlow({ url: url.href, interactive: true });
+  let finalUrl;try{finalUrl=await chrome.identity.launchWebAuthFlow({url:url.href,interactive:true});}catch(error){if(/could not be loaded/i.test(error.message||''))throw Error('Google 授權頁載入失敗。'+await authDiagnostic());throw error;}
   if (!finalUrl) throw new Error('Google 登入未完成。');
 
   const resultUrl = new URL(finalUrl);
@@ -296,6 +308,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
 
   (async () => {
     try {
+      if (message?.type === 'AUTH_DIAGNOSTIC') return sendResponse({ok:true,message:await authDiagnostic()});
       if (message?.type === 'GET_STATUS') return sendResponse({ ok: true, state: await publicState() });
       if (message?.type === 'LOGIN') {
         const auth = await login();

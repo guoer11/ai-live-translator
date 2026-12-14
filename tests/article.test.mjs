@@ -2,3 +2,8 @@ import test from 'node:test';import assert from 'node:assert/strict';import {BAS
 test('longest term and repeated term preservation',()=>{const {masked,map}=protectTerms('メガルカリオZex と ルカリオ、メガルカリオZex',BASE_TERMS);assert.equal(map.size,2);assert.equal(restoreTerms(masked,map),'超級路卡利歐Zex と ルカリオ、超級路卡利歐Zex');assert.throws(()=>restoreTerms('oops',map));});
 test('custom validation and splitting',()=>{assert.throws(()=>normalizeTerms({a:42}));const text='あ'.repeat(9000);const b=makeBatches([{text},{kind:'img'}]);assert.ok(b.length>=3);assert.equal(b.flat().map(x=>x.text).join(''),text);assert.ok(b.every(x=>x.reduce((n,y)=>n+y.text.length,0)<=3500));});
 test('docx is ZIP',async()=>{const b=makeDocx({title:'測試',url:'https://example.com',blocks:[{text:'原文'}]},{'0:0':'譯文'});const a=new Uint8Array(await b.arrayBuffer());assert.deepEqual([...a.slice(0,4)],[80,75,3,4]);assert.ok(a.length>500);});
+
+import {translateLocal,termRows} from '../chrome-extension/ptcg-glossary.js';
+test('local fallback keeps terms even when translation engine destroys all markers',async()=>{const calls=[];const result=await translateLocal('前ドラパルトex後ドラパルトex',{ 'ドラパルトex':'多龍巴魯托ex' },async text=>{calls.push(text);return text.includes('ZXQ')?'標記遺失':text;});assert.equal(result.text,'前多龍巴魯托ex後多龍巴魯托ex');assert.equal(result.fallback,true);assert.ok(calls.length>1);});
+test('local exact marker restoration and collisions',async()=>{const r=await translateLocal('ZXQ0QXZ ドラパルトex',{ 'ドラパルトex':'多龍巴魯托ex' },async t=>t);assert.equal(r.text,'ZXQ0QXZ 多龍巴魯托ex');assert.equal(r.fallback,false);});
+test('dictionary list honors custom precedence and source filter',()=>{const rows=termRows({a:'A',b:'B'},{a:'AA'},{a:'自訂'},'','custom');assert.deepEqual(rows,[{jp:'a',tw:'自訂',source:'custom'}]);});
