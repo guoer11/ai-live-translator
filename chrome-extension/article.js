@@ -1,10 +1,10 @@
 import {BASE_TERMS,DEFAULT_PROMPT,normalizeTerms,matchedTerms,translateLocal,termRows,makeBatches} from './ptcg-glossary.js';
 import {captureArticle,applyArticlePage} from './article-capture.js';
 import {articleDraftKey} from './article-message-policy.js';
-import {inlineResults,articleProgress,reuseExactPieces} from './article-inline-results.js';
+import {inlineResults,articleProgress,reuseExactPieces,mergeMissingPieces} from './article-inline-results.js';
 import {makeDocx} from './article-docx.js';
 const $=id=>document.getElementById(id);
-const status=s=>$('status').textContent=s;
+const status=s=>{$('status').textContent=s;$('status').classList.toggle('error',/暫停|失敗|上限|無法|未套回/.test(s));};
 const prefs=await chrome.storage.local.get(['ptcgCustom','ptcgPrompt','ptcgCatalog','ptcgCatalogDate']);
 const currentWindow=await chrome.windows.getCurrent();
 const draftKey=articleDraftKey(currentWindow.id);
@@ -49,7 +49,7 @@ function loadDraft(next){
  doc=next?.blocks?next:null;results={};warnings={};lastPage=null;
  $('title').textContent=doc?.title||'請從原文章開啟翻譯';
  $('source').removeAttribute('href');if(doc&&/^https?:\/\//.test(doc.url))$('source').href=doc.url;
- $('run').disabled=!doc;$('rescan').disabled=!doc||!!doc.selectionOnly;$('export').disabled=!doc;$('page-info').textContent='';
+ $('run').disabled=!doc;$('free-resume').disabled=!doc;$('rescan').disabled=!doc||!!doc.selectionOnly;$('export').disabled=!doc;$('page-info').textContent='';
  status(next?.loading?'正在擷取目前網頁…':next?.error|| (doc?'已擷取 '+doc.blocks.filter(x=>x.text).length+' 個文字段落（'+(doc.rootCount||1)+' 個正文區塊）；按開始翻譯。':'請在要翻譯的文章頁點工具列的「在原網頁翻譯文章」。'));
  render();estimate();
 }
@@ -66,7 +66,7 @@ $('view').onchange=async()=>{render();if(!doc)return;try{await publishPage();}ca
 $('preview').ontoggle=render;
 $('rescan').onclick=async()=>{
  if(!doc||running||rescanning)return;
- const previous=doc,previousResults=results,previousWarnings=warnings;rescanning=true;$('rescan').disabled=true;$('run').disabled=true;
+ const previous=doc,previousResults=results,previousWarnings=warnings;rescanning=true;$('rescan').disabled=true;$('run').disabled=true;$('free-resume').disabled=true;
  try{
   status('重新掃描已載入的全文…');
   const target={tabId:previous.tabId,...(previous.documentId?{documentIds:[previous.documentId]}:{})};
@@ -78,7 +78,7 @@ $('rescan').onclick=async()=>{
   for(const x of makeBatches(doc.blocks).flat()){const v=old.get(x.text);if(v){results[x.id]=v.translation;if(v.warning)warnings[x.id]=true;}}
   render();await publishPage();estimate();const p=updateProgress();
   status('重新掃描：'+p.total+' 段，'+p.complete+' 段已恢復。'+(p.remaining?'按開始翻譯接續處理 '+p.remaining+' 段。':'目前掃描到的段落皆已翻譯。'));
- }catch(e){status(e.message);}finally{rescanning=false;$('run').disabled=!doc;$('rescan').disabled=!doc||!!doc.selectionOnly;}
+ }catch(e){status(e.message);}finally{rescanning=false;$('run').disabled=!doc;$('free-resume').disabled=!doc;$('rescan').disabled=!doc||!!doc.selectionOnly;}
 };
 
 $('restore').onclick=async()=>{if(!doc)return;try{$('view').value='original';await publishPage('original');render();}catch(e){status(e.message);}};
@@ -88,31 +88,35 @@ $('backup').onclick=()=>download(new Blob([JSON.stringify({custom,prompt:$('prom
 $('import').onchange=async()=>{try{const data=JSON.parse(await $('import').files[0].text());custom=normalizeTerms(data.custom||data);if(typeof data.prompt==='string')$('prompt').value=data.prompt;$('custom').value=JSON.stringify(custom,null,2);await chrome.storage.local.set({ptcgCustom:custom,ptcgPrompt:$('prompt').value});updateTerms();status('已匯入');}catch(e){status(e.message);}};
 $('sync').onclick=async()=>{try{$('sync').disabled=true;status('同步中…');const data=await send('ARTICLE_CATALOG');catalog=normalizeTerms(Object.fromEntries(data.terms));prefs.ptcgCatalogDate=new Date().toLocaleString('zh-TW');await chrome.storage.local.set({ptcgCatalog:catalog,ptcgCatalogDate:prefs.ptcgCatalogDate});updateTerms();status('已同步 '+Object.keys(catalog).length+' 筆卡名。');}catch(e){status(e.message);}finally{$('sync').disabled=false;}};
 $('stop').onclick=()=>{stop=true;status('正在完成目前批次，後續批次將停止。');};
-$('clear').onclick=async()=>{if(running)return;await chrome.storage.local.remove(['ptcgArticleCache','ptcgArticlePieceCache']);results={};warnings={};render();try{if(doc)await publishPage('original');}catch{}status('已清除本機快取');};
+$('clear').onclick=async()=>{if(running)return;await chrome.storage.local.remove(['ptcgArticleCache','ptcgArticlePieceCache','ptcgArticleMixedCache']);results={};warnings={};render();try{if(doc)await publishPage('original');}catch{}status('已清除本機快取');};
 $('export').onclick=()=>{if(!doc)return;download(makeDocx(doc,results),doc.title.replace(/[\\/:*?"<>|]/g,'_').slice(0,90)+'.docx');};
-$('run').onclick=async()=>{
+async function runTranslation(freeSupplement=false){
  if(!doc||running||rescanning)return;if($('view').value==='original')$('view').value='zh';const engine=$('engine').value,lang=$('lang').value,effort=$('effort').value,ptcg=$('ptcg').checked,prompt=$('prompt').value;
  try{custom=normalizeTerms(JSON.parse($('custom').value));}catch(e){status(e.message);return;}
- const dictionary=ptcg?terms():{},batches=makeBatches(doc.blocks);
- if(engine!=='local'&&!confirm('專業翻譯會把文章文字送往 OpenAI 並消耗既有 API 額度。開始？'))return;
- running=true;stop=false;$('run').disabled=true;$('rescan').disabled=true;$('stop').disabled=false;let translator,cost=0,completed=0;results={};warnings={};render();
+ const dictionary=ptcg?terms():{},batches=makeBatches(doc.blocks),localMode=freeSupplement||engine==='local';
+ if(!localMode&&!confirm('專業翻譯會把文章文字送往 OpenAI 並消耗既有 API 額度。開始？'))return;
+ running=true;stop=false;$('run').disabled=true;$('free-resume').disabled=true;$('rescan').disabled=true;$('stop').disabled=false;let translator,cost=0,completed=0;results={};warnings={};$('cost').textContent=localMode?'本次 API 費用 US$0':'';render();
  try{
- await publishPage();
+ status(freeSupplement?'載入原有譯文，準備免費補翻…':'載入翻譯快取…');
  const cacheKey=Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256',new TextEncoder().encode(JSON.stringify(['v031',doc.blocks.map(b=>b.text||b.src),engine,lang,effort,ptcg,prompt,dictionary]))))).map(x=>x.toString(16).padStart(2,'0')).join('');
- const stored=await chrome.storage.local.get(['ptcgArticleCache','ptcgArticlePieceCache']);
+ const stored=await chrome.storage.local.get(['ptcgArticleCache','ptcgArticlePieceCache','ptcgArticleMixedCache']);
  const old=stored.ptcgArticleCache||{},scopeKey=await digest([doc.url,engine,lang,effort,ptcg,prompt,dictionary]);
  const pieces=stored.ptcgArticlePieceCache?.scopeKey===scopeKey?stored.ptcgArticlePieceCache.pieces||{}:{};
  const items=await Promise.all(batches.flat().map(async x=>({...x,key:await digest(x.text)})));
  const itemById=new Map(items.map(x=>[x.id,x]));
  const cached=reuseExactPieces(items,pieces);results=cached.results;warnings=cached.warnings;
  if(old.key===cacheKey){Object.assign(results,old.results||{});Object.assign(warnings,old.warnings||{});}
+ const mixedPieces=stored.ptcgArticleMixedCache?.scopeKey===scopeKey?stored.ptcgArticleMixedCache.pieces||{}:{};
+ if(freeSupplement){const mixed=reuseExactPieces(items,mixedPieces);mergeMissingPieces(results,warnings,mixed);}
  async function saveProgress(){
-  for(const [id,translation] of Object.entries(results)){const x=itemById.get(id);if(x&&typeof translation==='string'&&translation.trim())pieces[x.key]={source:x.text,translation,warning:!!warnings[id]};}
-  await chrome.storage.local.set({ptcgArticleCache:{key:cacheKey,results,warnings},ptcgArticlePieceCache:{scopeKey,pieces}});
+  const targetPieces=freeSupplement?mixedPieces:pieces;
+  for(const [id,translation] of Object.entries(results)){const x=itemById.get(id);if(x&&typeof translation==='string'&&translation.trim())targetPieces[x.key]={source:x.text,translation,warning:!!warnings[id]};}
+  if(freeSupplement)await chrome.storage.local.set({ptcgArticleMixedCache:{scopeKey,pieces:mixedPieces}});
+  else await chrome.storage.local.set({ptcgArticleCache:{key:cacheKey,results,warnings},ptcgArticlePieceCache:{scopeKey,pieces}});
  }
  await saveProgress();render();await publishPage();
  if(articleProgress(doc.blocks,results).remaining===0){status('已讀取完整本機快取，未重新計費。');$('cost').textContent='本次 API 費用 US$0';return;}
- if(engine==='local'){
+ if(localMode){
  if(!('Translator' in self))throw Error('此 Chrome 版本／裝置未提供內建 Translator API。請更新 Chrome 或選專業模式。');
  const options={sourceLanguage:lang,targetLanguage:'zh-Hant'};
  if(await Translator.availability(options)==='unavailable')throw Error('此裝置不支援指定語言的本機翻譯。');
@@ -121,7 +125,7 @@ $('run').onclick=async()=>{
  for(const batch of batches){
  if(stop)break;await publishPage();const pending=batch.filter(x=>typeof results[x.id]!=='string'||!results[x.id].trim());if(!pending.length){completed++;continue;}
  status('翻譯批次 '+(completed+1)+' / '+batches.length);
- if(engine==='local'){
+ if(localMode){
  for(const item of pending){if(stop)break;const translated=await translateLocal(item.text,dictionary,t=>translator.translate(t));if(!translated.text?.trim())throw Error('本機引擎回傳空白譯文，已保留進度，請接續翻譯。');results[item.id]=translated.text;if(translated.fallback)warnings[item.id]=true;await saveProgress();updateProgress();}
  }else{
  const relevant=matchedTerms(pending.map(x=>x.text).join('\n'),dictionary);
@@ -132,6 +136,8 @@ $('run').onclick=async()=>{
  }
  completed++;render();await saveProgress();if(!stop)await publishPage();
  }
- const p=updateProgress();status(stop?'已停止，剩餘 '+p.remaining+' 段，可再次開始接續快取。':p.remaining?'尚有 '+p.remaining+' 段未翻譯，請接續翻譯。':lastPage?.missing?'已翻譯 '+p.complete+' 段，但 '+lastPage.missing+' 段未套回網頁，請補掃全文。':'已完成本次擷取的 '+p.complete+' 段。若下方仍有新載入的日文，請補掃全文。'+(Object.keys(warnings).length?' '+Object.keys(warnings).length+' 段使用詞彙備援。':''));
- }catch(e){const p=updateProgress();try{await publishPage();}catch{}status('翻譯暫停：'+e.message+'；尚有 '+p.remaining+' 段，已完成部分保留。');}finally{translator?.destroy?.();running=false;$('run').disabled=false;$('rescan').disabled=!doc||!!doc.selectionOnly;$('stop').disabled=true;render();if(pendingDraft){const next=pendingDraft;pendingDraft=null;loadDraft(next);}}
+ const p=updateProgress();status(stop?'已停止，剩餘 '+p.remaining+' 段，可再次開始接續快取。':p.remaining?'尚有 '+p.remaining+' 段未翻譯，請接續翻譯。':lastPage?.missing?'已翻譯 '+p.complete+' 段，但 '+lastPage.missing+' 段未套回網頁，請補掃全文。':(freeSupplement?'免費補翻完成；':'')+'已完成本次擷取的 '+p.complete+' 段。若下方仍有新載入的日文，請補掃全文。'+(Object.keys(warnings).length?' '+Object.keys(warnings).length+' 段使用詞彙備援。':''));
+ }catch(e){const p=updateProgress();try{await publishPage();}catch{}status(/每日或每月預留費用上限/.test(e.message)?'已達付費預留額度上限，剩餘 '+p.remaining+' 段。請按「免費補翻剩餘段落」，或等額度重置後接續。已完成譯文保留。':'翻譯暫停：'+e.message+'；尚有 '+p.remaining+' 段，已完成部分保留。');}finally{translator?.destroy?.();running=false;$('run').disabled=false;$('free-resume').disabled=!doc;$('rescan').disabled=!doc||!!doc.selectionOnly;$('stop').disabled=true;render();if(pendingDraft){const next=pendingDraft;pendingDraft=null;loadDraft(next);}}
 };
+$('run').onclick=()=>runTranslation(false);
+$('free-resume').onclick=()=>runTranslation(true);

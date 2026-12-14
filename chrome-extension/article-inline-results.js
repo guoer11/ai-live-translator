@@ -16,3 +16,5 @@ export function reuseExactPieces(items,cache){
  for(const x of items){const v=cache[x.key];if(v?.source===x.text&&typeof v.translation==='string'&&v.translation.trim()){results[x.id]=v.translation;if(v.warning)warnings[x.id]=true;}}
  return {results,warnings};
 }
+
+export function mergeMissingPieces(results,warnings,mixed){for(const [id,value] of Object.entries(mixed.results)){if(typeof results[id]==='string'&&results[id].trim())continue;results[id]=value;if(mixed.warnings[id])warnings[id]=true;}return results;}

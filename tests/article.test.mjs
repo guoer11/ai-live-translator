@@ -48,3 +48,6 @@ test('resume cache matches exact source rather than shifted paragraph numbers',(
  assert.deepEqual(r,{results:{'5:0':'譯文'},warnings:{'5:0':true}});
  assert.deepEqual(articleProgress([{text:'a'},{text:'b'},{kind:'img'}],{'0:0':'甲'}),{total:2,complete:1,remaining:1});
 });
+
+import {mergeMissingPieces} from '../chrome-extension/article-inline-results.js';
+test('free supplement does not replace paid translations',()=>{const results={'0:0':'專業譯文'},warnings={};mergeMissingPieces(results,warnings,{results:{'0:0':'低品質','1:0':'補翻'},warnings:{'0:0':true,'1:0':true}});assert.deepEqual(results,{'0:0':'專業譯文','1:0':'補翻'});assert.deepEqual(warnings,{'1:0':true});});
