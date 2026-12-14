@@ -31,3 +31,20 @@ test('original page updates are reversible, preserve interactive blocks, and rej
  assert.equal(apply('a',updates,'both').applied,3);assert.equal(normal.sibling.hidden,false);assert.equal(normal.style.getPropertyValue('display'),'block');
  context.location.href='https://note.com/b';assert.equal(apply('a',updates,'zh').ok,false);
 });
+
+import {captureArticle} from '../chrome-extension/article-capture.js';
+import {articleProgress,reuseExactPieces} from '../chrome-extension/article-inline-results.js';
+test('NOTE capture includes separately rendered appendices',()=>{
+ const make=(tag,text='')=>({tagName:tag,innerText:text,children:[],getClientRects:()=>[{}],querySelector:()=>null,closest(q){return q==='article'?scope:null;},contains(el){return el===this||this.children.some(x=>x.contains(el));},querySelectorAll(){return this.children.flatMap(x=>[x,...x.querySelectorAll()]);}});
+ const a=make('P','前半'),b=make('H2','12月13日追記'),c=make('P','後半');
+ const first=make('DIV'),second=make('DIV'),scope=make('ARTICLE');first.children=[a];second.children=[c];scope.children=[first,b,second];
+ scope.querySelectorAll=()=>[a,b,c];
+ const context=vm.createContext({document:{title:'NOTE',querySelectorAll:()=>[first,second],querySelector:q=>q==='article'?scope:null,body:scope},location:{href:'https://note.com/a'},getComputedStyle:()=>({visibility:'visible'})});
+ const result=vm.runInContext('('+captureArticle.toString()+')',context)(false,'id');
+ assert.equal(result.rootCount,2);assert.deepEqual(Array.from(result.blocks,x=>x.text),['前半','12月13日追記','後半']);
+});
+test('resume cache matches exact source rather than shifted paragraph numbers',()=>{
+ const r=reuseExactPieces([{id:'5:0',text:'前半',key:'a'},{id:'6:0',text:'新段',key:'b'}],{a:{source:'前半',translation:'譯文',warning:true},b:{source:'不同',translation:'不應使用'}});
+ assert.deepEqual(r,{results:{'5:0':'譯文'},warnings:{'5:0':true}});
+ assert.deepEqual(articleProgress([{text:'a'},{text:'b'},{kind:'img'}],{'0:0':'甲'}),{total:2,complete:1,remaining:1});
+});

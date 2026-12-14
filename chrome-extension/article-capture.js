@@ -4,7 +4,7 @@ export function captureArticle(selectionOnly=false,captureId='') {
   const old=globalThis.__ptcgArticleV032;
   if(old){for(const e of old.entries){e.translation?.remove();if(e.hidden){if(e.oldDisplay)e.node.style.setProperty('display',e.oldDisplay,e.oldPriority);else e.node.style.removeProperty('display');}}delete globalThis.__ptcgArticleV032;}
   const title=document.title,url=location.href,blocks=[],entries=[];
-  const state={captureId,url,entries,selectionOnly};let total=0,truncated=false;
+  const state={captureId,url,entries,selectionOnly};let total=0,truncated=false,rootCount=0;
   const visible=el=>!el.closest('nav,footer,aside,script,style,form,[hidden],[aria-hidden="true"]')&&el.getClientRects().length&&getComputedStyle(el).visibility!=='hidden';
   function add(el,text,kind='p',keepOriginal=false){
     if(!text)return;
@@ -16,13 +16,21 @@ export function captureArticle(selectionOnly=false,captureId='') {
     const n=selection?.anchorNode;const el=(n?.nodeType===1?n:n?.parentElement)?.closest('p,li,h1,h2,h3,h4,h5,h6,blockquote,pre,td,th,[data-testid="tweetText"]')||(n?.nodeType===1?n:n?.parentElement);
     if(el&&el!==document.body&&visible(el))add(el,text,'p',true);
   }else{
-    const root=document.querySelector('.note-common-styles__textnote-body')||document.querySelector('article')||document.querySelector('main')||document.body;
+    const bodies=Array.from(document.querySelectorAll('.note-common-styles__textnote-body')).filter(visible);
+    const first=bodies[0];
+    const article=first?.closest('article')||document.querySelector('article');
+    const main=first?.closest('main')||document.querySelector('main');
+    // Scan the complete enclosing article and any additional NOTE text bodies.
+    const roots=[...new Set([article||(!bodies.length?(main||document.body):null),...bodies].filter(Boolean))].filter((el,i,all)=>!all.some(other=>other!==el&&other.contains(el)));
+    rootCount=bodies.length||roots.length;
+    const seen=new Set();
     const selector='h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,td,th,img,[data-testid="tweetText"]';
     const nested='h1,h2,h3,h4,h5,h6,p,li,blockquote,pre,td,th,[data-testid="tweetText"]';
     const heading=document.querySelector('article h1,main h1');
-    if(heading&&!root.contains(heading)&&visible(heading))add(heading,heading.innerText?.trim(),'h');
-    for(const el of root.querySelectorAll(selector)){
-      if(!visible(el))continue;
+    if(heading&&!roots.some(root=>root.contains(heading))&&visible(heading))add(heading,heading.innerText?.trim(),'h');
+    for(const root of roots)for(const el of root.querySelectorAll(selector)){
+      if(truncated)break;
+      if(seen.has(el)||!visible(el))continue;seen.add(el);
       if(el.tagName==='IMG'){
         const src=el.currentSrc||el.src;if(/^https?:\/\//.test(src)&&el.naturalWidth>=80){if(blocks.length>=1200){truncated=true;break;}blocks.push({kind:'img',src,alt:el.alt||''});}
         continue;
@@ -31,10 +39,10 @@ export function captureArticle(selectionOnly=false,captureId='') {
       add(el,el.innerText?.trim(),/^H[1-6]$/.test(el.tagName)?'h':/^(TD|TH)$/.test(el.tagName)?'tr':'p');
       if(truncated)break;
     }
-    if(!entries.length&&!truncated&&root!==document.body&&visible(root))add(root,root.innerText?.trim(),'p',true);
+    if(!entries.length&&!truncated){for(const root of roots){if(root!==document.body&&visible(root))add(root,root.innerText?.trim(),'p',true);if(truncated)break;}}
   }
   if(!truncated&&entries.length)globalThis.__ptcgArticleV032=state;
-  return {title,url,blocks,truncated,selectionOnly,captureId};
+  return {title,url,blocks,truncated,selectionOnly,captureId,rootCount};
 }
 
 // Translate only the exact document/capture, using textContent. The original
